@@ -1,18 +1,28 @@
-// BAUPLAN · Estudio Arquitectónico Oscuro
-// Capa colaborativa de urbanismo 3D: Vuelo de Pájaro, Asoleamiento, Escenarios del Metro, Carga .GLB y Pines.
+// BAUPLAN · Gemelo Digital de Bogotá — Desarrollo Urbano, Construcción e Infraestructura
+// Radar de obras reales (OSM/SDM/Metro + Conector GeoJSON IDECA/IDU/Hábitat), Vuelo de Pájaro, Asoleamiento, .GLB y Pines.
 import {GLTFLoader} from './GLTFLoader.js'
 import {estacionesMetro,puntoMetro,cotaMetro,estacion72} from './metro.js'
+import {obras as obrasBase} from './obrasDatos.js'
 
 const CLAVE_ESTADO='bauplan.propuestas.v1'
-const {cos,sin,PI,round,max,min}=Math
+const {cos,sin,PI,round,max,min,hypot}=Math
 
-// Conversión inversa de coordenadas locales (metros) a latitud/longitud reales de Bogotá.
+// Conversión exacta entre coordenadas locales de Bogotá (metros) y Lat/Lon reales (WGS84).
 function xyALatLon(x,z){
  const n=-0.4579*x-0.889*z
  const e=0.889*x-0.4579*z
  return {
   lat:4.6771797+n/110585,
   lon:-74.0526848+e/110954
+ }
+}
+
+function latLonAXy(lat,lon){
+ const n=(lat-4.6771797)*110585
+ const e=(lon+74.0526848)*110954
+ return {
+  x:-0.4579*n+0.889*e,
+  z:-0.889*n-0.4579*e
  }
 }
 
@@ -49,6 +59,83 @@ function contarTriangulos(obj){
   }
  })
  return {mallas,tris:round(tris)}
+}
+
+const FASES_METRO=['Estructura','Cerchas','Cubierta','Fachada']
+const TIPO_LABEL={
+ metro:'Metro PLMB',
+ edificio:'Edificio',
+ excavacion:'Excavación',
+ vial:'Infraestructura Vial',
+ redes:'Redes',
+ geojson:'Base Oficial'
+}
+const TIPO_COLOR={
+ metro:0xe5b84b,
+ edificio:0x22c55e,
+ excavacion:0xf43f5e,
+ vial:0x38bdf8,
+ redes:0x94a3b8,
+ geojson:0xa855f7
+}
+
+// Construye el catálogo unificado de proyectos en construcción e infraestructura.
+function construirCatalogoObras(){
+ const items=[]
+ // 1. 16 Estaciones de la Primera Línea del Metro de Bogotá
+ estacionesMetro.forEach((est,idx)=>{
+  const s=(est.inicio+est.fin)*0.5
+  const pt=puntoMetro(s,0)
+  const largo=round(Math.abs(est.fin-est.inicio))
+  const ancho=round(est.ancho||24)
+  items.push({
+   id:'metro-'+est.numero,
+   tipo:'metro',
+   nombre:`Estación Metro ${est.nombre}`,
+   entidad:'Empresa Metro de Bogotá (PLMB)',
+   estado:`En obra · Fase: ${FASES_METRO[est.fase]||'Estructura'}`,
+   x:round(pt.x*10)/10,
+   z:round(pt.z*10)/10,
+   area:largo*ancho,
+   dims:`${largo} × ${ancho} m`,
+   estIdx:idx,
+   fuente:'PLMB'
+  })
+ })
+
+ // 2. Obras reales de Bogotá (obrasDatos.js: OSM + SDM)
+ obrasBase.forEach((o,i)=>{
+  const area=round((o.largo||10)*(o.ancho||10))
+  const etiqueta=o.tipo==='edificio'?'Proyecto Edificación':o.tipo==='excavacion'?'Excavación / Cimentación':o.tipo==='vial'?'Frente de Obra Vial':'Intervención Redes'
+  items.push({
+   id:`obra-${o.id}-${i}`,
+   tipo:o.tipo,
+   nombre:`${etiqueta} #${Math.abs(o.id)}`,
+   entidad:o.tipo==='vial'||o.tipo==='redes'?'IDU / SDM · Infraestructura':'Desarrollo Urbano (OSM/Catastro)',
+   estado:'En construcción',
+   x:round(o.x*10)/10,
+   z:round(o.z*10)/10,
+   area,
+   dims:`${round(o.largo)} × ${round(o.ancho)} m`,
+   fuente:'OSM / SDM'
+  })
+ })
+ return items
+}
+
+// Extrae centroide [lon, lat] de cualquier geometría GeoJSON
+function centroideGeoJSON(geom){
+ if(!geom||!geom.coordinates)return null
+ const pts=[]
+ const recorrer=c=>{
+  if(typeof c[0]==='number'&&typeof c[1]==='number')pts.push(c)
+  else if(Array.isArray(c))for(const x of c)recorrer(x)
+ }
+ recorrer(geom.coordinates)
+ if(!pts.length)return null
+ let slon=0,slat=0
+ for(const [lon,lat] of pts){slon+=lon;slat+=lat}
+ return [slon/pts.length,slat/pts.length]
 }
 
 // Propuestas demostrativas sobre la Estación Calle 72 del Metro.
@@ -169,6 +256,97 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  const propuestasDemo=crearPropuestasDemo(T,altura)
  for(const pr of propuestasDemo)raiz.add(pr.grupo)
 
+ // ==========================================================================
+ // RADAR 3D DE PROYECTOS EN CONSTRUCCIÓN E INFRAESTRUCTURA
+ // ==========================================================================
+ const catalogoObras=construirCatalogoObras()
+ let filtroObra='todos'
+ let ordenObra='area' // 'area' | 'cerca'
+ let mostrarBalizas=true
+
+ const grupoBalizas=new T.Group()
+ grupoBalizas.name='BAUPLAN_Balizas_Obras'
+ raiz.add(grupoBalizas)
+
+ // Geometrías y materiales compartidos (óptimo para 60 FPS con 300+ balizas)
+ const geoPoste=new T.CylinderGeometry(0.35,0.35,28,6)
+ const geoCabeza=new T.OctahedronGeometry(2.8,0)
+ const matPoste=new T.MeshBasicMaterial({color:0xf8fafc,transparent:true,opacity:0.45})
+ const matsTipo={}
+ for(const [k,col] of Object.entries(TIPO_COLOR)){
+  matsTipo[k]=new T.MeshBasicMaterial({color:col})
+ }
+
+ function redibujarBalizasObras(){
+  while(grupoBalizas.children.length)grupoBalizas.remove(grupoBalizas.children[0])
+  if(!mostrarBalizas)return
+  for(const o of catalogoObras){
+   if(filtroObra!=='todos'&&o.tipo!==filtroObra)continue
+   const y=altura(o.x,o.z)
+   const g=new T.Group()
+   g.position.set(o.x,y,o.z)
+   const hExtra=o.tipo==='metro'?22:o.tipo==='edificio'?14:6
+   const poste=new T.Mesh(geoPoste,matPoste)
+   poste.scale.y=(22+hExtra)/28
+   poste.position.y=(22+hExtra)*0.5
+   g.add(poste)
+   const cab=new T.Mesh(geoCabeza,matsTipo[o.tipo]||matsTipo.edificio)
+   cab.position.y=22+hExtra+2.5
+   g.add(cab)
+   grupoBalizas.add(g)
+  }
+ }
+ redibujarBalizasObras()
+
+ function importarGeoJSONOficial(file){
+  if(!file)return
+  const reader=new FileReader()
+  reader.onload=()=>{
+   try{
+    const gj=JSON.parse(reader.result)
+    const feats=Array.isArray(gj.features)?gj.features:[]
+    let agregados=0
+    feats.forEach((ft,idx)=>{
+     const c=centroideGeoJSON(ft.geometry)
+     if(!c)return
+     const [lon,lat]=c
+     // Filtrar coordenadas válidas dentro del área metropolitana de Bogotá
+     if(lat<4.3||lat>4.95||lon<-74.35||lon>-73.9)return
+     const xy=latLonAXy(lat,lon)
+     const props=ft.properties||{}
+     const nombre=props.NOMBRE||props.nombre||props.PROYECTO||props.proyecto||props.OBRA||props.obra||props.DESCRIPCION||props.name||`Proyecto Oficial #${idx+1}`
+     const entidad=props.ENTIDAD||props.entidad||props.CONSTRUCTORA||props.constructora||props.LOCALIDAD||file.name
+     const est=props.ESTADO||props.estado||props.AVANCE?`Avance: ${props.AVANCE}%`:'Base Oficial GeoJSON'
+     catalogoObras.unshift({
+      id:`gj-${Date.now()}-${idx}`,
+      tipo:'geojson',
+      nombre:String(nombre).slice(0,68),
+      entidad:String(entidad).slice(0,55),
+      estado:String(est).slice(0,45),
+      x:round(xy.x*10)/10,
+      z:round(xy.z*10)/10,
+      area:round(Number(props.AREA||props.area||1200)),
+      dims:`${lat.toFixed(4)}° N, ${Math.abs(lon).toFixed(4)}° O`,
+      fuente:'GeoJSON Oficial'
+     })
+     agregados++
+    })
+    filtroObra=agregados?'geojson':filtroObra
+    mostrarBalizas=true
+    redibujarBalizasObras()
+    dibujarUI()
+    const av=panel.querySelector('#bp-gj-aviso')
+    if(av)av.textContent=agregados?`Importados ${agregados} proyectos oficiales en 3D.`:'No se hallaron coordenadas de Bogotá en el GeoJSON.'
+   }catch(e){
+    console.error('Error GeoJSON:',e)
+    const av=panel.querySelector('#bp-gj-aviso')
+    if(av)av.textContent='Error al leer el archivo GeoJSON.'
+   }
+  }
+  reader.readAsText(file)
+ }
+
+ // Modelos .glb / bloques subidos por el usuario
  const modelosUsuario=[]
  let modeloSel=null
  let nextModeloId=1
@@ -246,7 +424,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  const teclasVuelo={}
  const vuelo={
   activo:false,
-  alt:85,
+  alt:95,
   yaw:0,
   pitch:-0.68,
   actualizar(dt,camera){
@@ -264,7 +442,6 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    if(teclasVuelo.KeyQ||teclasVuelo.ControlLeft)this.alt=max(14,this.alt-velAlt)
 
    p.a=this.yaw
-   // camera.position.y recibe +altura(x,z) automáticamente en juego.js
    camera.position.set(p.x,this.alt,p.z)
    camera.rotation.set(this.pitch,-this.yaw,0,'YXZ')
    actualizarHudVuelo()
@@ -272,7 +449,6 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  }
  registrarVuelo?.(vuelo)
 
- // Eventos de teclado y mouse/touch dedicados al Vuelo de Pájaro
  addEventListener('keydown',e=>{
   if(['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName))return
   if(e.code==='KeyV'&&!e.repeat){
@@ -288,9 +464,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   if(vuelo.activo)teclasVuelo[e.code]=true
  },true)
 
- addEventListener('keyup',e=>{
-  teclasVuelo[e.code]=false
- },true)
+ addEventListener('keyup',e=>{teclasVuelo[e.code]=false},true)
 
  const canvasJuego=document.querySelector('#game')
  let arrastrandoVuelo=false,ux=0,uy=0
@@ -336,35 +510,44 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   #bp-flight-hud .fbtn:hover{border-color:#e5b84b;color:#fff}
   #bp-flight-hud .fbtn.pri{background:#e5b84b;color:#0b0d11;border-color:#e5b84b}
 
-  #bp-panel{position:fixed;right:14px;top:56px;z-index:99990;width:336px;max-width:calc(100vw - 28px);max-height:calc(100vh - 76px);overflow:auto;background:#0b0d11f4;color:#f8fafc;border:1px solid #262b35;border-radius:8px;padding:14px;font:12px/1.45 system-ui,-apple-system,sans-serif;box-shadow:0 16px 40px #000b;backdrop-filter:blur(14px);user-select:none}
+  #bp-panel{position:fixed;right:14px;top:56px;z-index:99990;width:356px;max-width:calc(100vw - 28px);max-height:calc(100vh - 76px);overflow:auto;background:#0b0d11f4;color:#f8fafc;border:1px solid #262b35;border-radius:8px;padding:14px;font:12px/1.45 system-ui,-apple-system,sans-serif;box-shadow:0 16px 40px #000b;backdrop-filter:blur(14px);user-select:none}
   #bp-panel.oculto{display:none}
   #bp-panel *{box-sizing:border-box}
   #bp-panel h3{margin:0;font:800 13px/1.2 system-ui,sans-serif;letter-spacing:.14em;color:#f8fafc}
   #bp-panel .sub{color:#94a3b8;font-size:11px;margin:2px 0 0}
   #bp-panel .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-  #bp-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:10px 0;background:#14171d;padding:3px;border:1px solid #262b35;border-radius:6px}
-  #bp-tabs button{all:unset;text-align:center;padding:6px 4px;border-radius:4px;cursor:pointer;font:600 10px/1.2 ui-monospace,monospace;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8}
+  #bp-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin:10px 0;background:#14171d;padding:3px;border:1px solid #262b35;border-radius:6px}
+  #bp-tabs button{all:unset;text-align:center;padding:6px 2px;border-radius:4px;cursor:pointer;font:600 9.5px/1.2 ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:#94a3b8}
   #bp-tabs button.act{background:#e5b84b;color:#0b0d11}
-  #bp-panel .card{background:#14171d;border:1px solid #262b35;border-radius:6px;padding:10px;margin-bottom:8px}
+  #bp-panel .card{background:#14171d;border:1px solid #262b35;border-radius:6px;padding:9px;margin-bottom:7px}
+  #bp-panel .kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-bottom:8px}
+  #bp-panel .kpi{background:#14171d;border:1px solid #262b35;border-radius:5px;padding:6px 4px;text-align:center}
+  #bp-panel .kpi b{display:block;font:700 14px/1.1 ui-monospace,monospace;color:#f8fafc}
+  #bp-panel .kpi span{font:600 9px/1.2 ui-monospace,monospace;color:#94a3b8;text-transform:uppercase}
   #bp-panel .row{display:flex;align-items:center;justify-content:space-between;gap:6px}
-  #bp-panel .btn{all:unset;cursor:pointer;background:#1d222b;border:1px solid #2d3442;color:#f1f5f9;padding:5px 9px;border-radius:4px;font:600 11px/1.2 system-ui,sans-serif;text-align:center}
+  #bp-panel .btn{all:unset;cursor:pointer;background:#1d222b;border:1px solid #2d3442;color:#f1f5f9;padding:5px 8px;border-radius:4px;font:600 10.5px/1.2 system-ui,sans-serif;text-align:center}
   #bp-panel .btn:hover{border-color:#e5b84b;color:#fff}
   #bp-panel .btn.pri{background:#e5b84b;border-color:#e5b84b;color:#0b0d11}
-  #bp-panel .btn.pri:hover{opacity:.92}
   #bp-panel .btn.ok{background:#15803d;border-color:#15803d;color:#fff}
   #bp-panel .btn.pel{background:#9f1239;border-color:#9f1239;color:#fff}
+  #bp-panel .pill{all:unset;cursor:pointer;background:#14171d;border:1px solid #262b35;color:#94a3b8;padding:3px 7px;border-radius:4px;font:600 10px/1.2 ui-monospace,monospace}
+  #bp-panel .pill.act{background:#e5b84b;color:#0b0d11;border-color:#e5b84b}
+  #bp-panel .badge{font:600 9.5px/1 ui-monospace,monospace;padding:3px 5px;border-radius:3px;text-transform:uppercase}
   #bp-panel input[type=text],#bp-panel textarea,#bp-panel select{width:100%;background:#0b0d11;color:#f8fafc;border:1px solid #262b35;border-radius:4px;padding:6px 8px;font:12px system-ui;margin-top:5px}
   #bp-panel input[type=range]{width:100%;accent-color:#e5b84b;margin:3px 0 6px}
   #bp-panel label{display:block;font-size:11px;color:#cbd5e1;margin-top:4px}
   #bp-panel label b{float:right;color:#e5b84b;font-family:ui-monospace,monospace}
-  #bp-drop{border:1px dashed #475569;border-radius:6px;padding:14px 10px;text-align:center;cursor:pointer;background:#0b0d11;margin-bottom:8px}
+  #bp-drop{border:1px dashed #475569;border-radius:6px;padding:12px 10px;text-align:center;cursor:pointer;background:#0b0d11;margin-bottom:8px}
   #bp-drop.over{border-color:#e5b84b;background:#e5b84b14}
   #bp-coords{font:10px ui-monospace,monospace;color:#94a3b8;background:#14171d;border:1px solid #262b35;padding:6px 8px;border-radius:4px;margin:8px 0}
-  #bp-aviso{font-size:11px;color:#e5b84b;margin-top:4px;min-height:15px}
+  #bp-aviso,#bp-gj-aviso{font-size:11px;color:#e5b84b;margin-top:4px;min-height:14px}
+  #bp-obras-scroll{max-height:270px;overflow-y:auto;padding-right:2px}
+  #bp-db-links{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:6px}
+  #bp-db-links a{text-decoration:none;color:#cbd5e1;background:#0b0d11;border:1px solid #262b35;border-radius:4px;padding:5px 6px;font:600 10px/1.2 ui-monospace,monospace;text-align:center}
+  #bp-db-links a:hover{border-color:#e5b84b;color:#fff}
  `
  document.head.appendChild(style)
 
- // Top-right bar
  const bar=document.createElement('div')
  bar.id='bp-bar'
  bar.innerHTML=`
@@ -375,14 +558,13 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  const btnVuelo=bar.querySelector('#bp-btn-vuelo')
  const btnStudio=bar.querySelector('#bp-btn-studio')
 
- // Flight HUD bar
  const hudVuelo=document.createElement('div')
  hudVuelo.id='bp-flight-hud'
  hudVuelo.className='oculto'
  hudVuelo.innerHTML=`
   <span class="tag">VUELO DE PÁJARO</span>
   <span class="sep"></span>
-  <span id="bp-alt-txt">ALT 85 m</span>
+  <span id="bp-alt-txt">ALT 95 m</span>
   <span class="sep"></span>
   <button class="fbtn" id="bp-alt-dn">-25m</button>
   <button class="fbtn" id="bp-alt-up">+25m</button>
@@ -392,7 +574,6 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  `
  document.body.appendChild(hudVuelo)
 
- // Studio sidebar panel
  const panel=document.createElement('div')
  panel.id='bp-panel'
  panel.className='oculto'
@@ -404,7 +585,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   }
  }
 
- let tabActiva='escenarios'
+ let tabActiva='obras'
  let abierto=false
 
  function actualizarHudVuelo(){
@@ -418,7 +599,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   vuelo.activo=nuevo
   if(nuevo){
    vuelo.yaw=p.a
-   if(vuelo.alt<20)vuelo.alt=85
+   if(vuelo.alt<20)vuelo.alt=95
    soltar?.()
   }
   btnVuelo.classList.toggle('activo',vuelo.activo)
@@ -443,6 +624,16 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   }
  }
  btnStudio.onclick=()=>alternarPanel()
+
+ async function volarAObra(o){
+  soltar?.()
+  alternarVuelo(true)
+  vuelo.alt=o.tipo==='metro'?110:80
+  vuelo.pitch=-0.72
+  await viajar(o.x+35,o.z+45,-0.65,0.08,o.nombre)
+  vuelo.yaw=-0.65
+  actualizarHudVuelo()
+ }
 
  async function irAEstacion(idx){
   const est=estacionesMetro[idx]
@@ -529,10 +720,10 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
 
  function exportarJSON(){
   const payload={
-   plataforma:'BAUPLAN',
-   ciudad:'Bogotá',
+   plataforma:'BAUPLAN · Gemelo Digital de Bogotá',
    generadoEn:new Date().toISOString(),
    horaSolar:obtenerHora?.()??16,
+   totalProyectosEnObra:catalogoObras.length,
    escenariosActivos:propuestasDemo.filter(pr=>pr.grupo.visible).map(pr=>pr.id),
    votos:estado.votos,
    modelosUsuario:modelosUsuario.map(m=>({
@@ -544,7 +735,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'})
   const a=document.createElement('a')
   a.href=URL.createObjectURL(blob)
-  a.download='bauplan-bogota-propuesta.json'
+  a.download='bauplan-gemelo-bogota.json'
   a.click()
   URL.revokeObjectURL(a.href)
  }
@@ -555,14 +746,13 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   panel.innerHTML=`
    <div class="row">
     <div>
-     <h3>BAUPLAN <span style="color:#e5b84b">STUDIO</span></h3>
-     <p class="sub">Gemelo Urbano Colaborativo · Bogotá</p>
+     <h3>BAUPLAN <span style="color:#e5b84b">DIGITAL TWIN</span></h3>
+     <p class="sub">Gemelo Digital de Bogotá · Construcción e Infraestructura</p>
     </div>
     <button class="btn" id="bp-cerrar">✕</button>
    </div>
    <div id="bp-coords">${ll.lat.toFixed(5)}° N, ${Math.abs(ll.lon).toFixed(5)}° O · (${round(p.x)}, ${round(p.z)} m)</div>
 
-   <!-- Asoleamiento en vivo -->
    <div class="card" style="margin-bottom:6px">
     <label style="margin-top:0">ASOLEAMIENTO / HORA SOLAR <b id="bp-hora-lbl">${formatoHora(hActual)}</b>
      <input id="bp-hora-sl" type="range" min="6" max="22" step="0.5" value="${hActual}">
@@ -576,8 +766,9 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    </div>
 
    <div id="bp-tabs">
-    <button data-t="escenarios" class="${tabActiva==='escenarios'?'act':''}">Escenarios</button>
-    <button data-t="glb" class="${tabActiva==='glb'?'act':''}">Modelos .GLB</button>
+    <button data-t="obras" class="${tabActiva==='obras'?'act':''}">En Obra</button>
+    <button data-t="escenarios" class="${tabActiva==='escenarios'?'act':''}">Metro</button>
+    <button data-t="glb" class="${tabActiva==='glb'?'act':''}">.GLB</button>
     <button data-t="pines" class="${tabActiva==='pines'?'act':''}">Pines (${estado.pines.length})</button>
    </div>
    <div id="bp-body"></div>
@@ -592,26 +783,109 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    b.onclick=()=>{tabActiva=b.dataset.t;dibujarUI()}
   })
 
-  // Asoleamiento handlers
   const slHora=panel.querySelector('#bp-hora-sl')
   const lblHora=panel.querySelector('#bp-hora-lbl')
-  slHora.oninput=e=>{
-   const h=+e.target.value
-   lblHora.textContent=formatoHora(h)
-   cambiarHora?.(h)
-  }
+  slHora.oninput=e=>{const h=+e.target.value;lblHora.textContent=formatoHora(h);cambiarHora?.(h)}
   panel.querySelectorAll('[data-h]').forEach(b=>{
-   b.onclick=()=>{
-    const h=+b.dataset.h
-    slHora.value=String(h)
-    lblHora.textContent=formatoHora(h)
-    cambiarHora?.(h)
-   }
+   b.onclick=()=>{const h=+b.dataset.h;slHora.value=String(h);lblHora.textContent=formatoHora(h);cambiarHora?.(h)}
   })
 
   const body=panel.querySelector('#bp-body')
 
-  if(tabActiva==='escenarios'){
+  if(tabActiva==='obras'){
+   const cMetro=catalogoObras.filter(o=>o.tipo==='metro').length
+   const cEdif=catalogoObras.filter(o=>o.tipo==='edificio').length
+   const cVial=catalogoObras.filter(o=>o.tipo==='vial'||o.tipo==='redes').length
+   const cGeo=catalogoObras.filter(o=>o.tipo==='geojson').length
+
+   body.innerHTML=`
+    <div class="kpi-grid">
+     <div class="kpi"><b>${catalogoObras.length}</b><span>Total</span></div>
+     <div class="kpi"><b style="color:#e5b84b">${cMetro}</b><span>Metro</span></div>
+     <div class="kpi"><b style="color:#22c55e">${cEdif}</b><span>Edificios</span></div>
+     <div class="kpi"><b style="color:#38bdf8">${cVial}</b><span>Vial</span></div>
+    </div>
+
+    <div class="row" style="margin-bottom:6px;flex-wrap:wrap">
+     <div style="display:flex;flex-wrap:wrap;gap:4px">
+      <button class="pill ${filtroObra==='todos'?'act':''}" data-f="todos">Todos</button>
+      <button class="pill ${filtroObra==='metro'?'act':''}" data-f="metro">Metro</button>
+      <button class="pill ${filtroObra==='edificio'?'act':''}" data-f="edificio">Edificios</button>
+      <button class="pill ${filtroObra==='excavacion'?'act':''}" data-f="excavacion">Excavación</button>
+      <button class="pill ${filtroObra==='vial'?'act':''}" data-f="vial">Vial</button>
+      ${cGeo?`<button class="pill ${filtroObra==='geojson'?'act':''}" data-f="geojson">Oficial (${cGeo})</button>`:''}
+     </div>
+    </div>
+
+    <div class="row" style="margin-bottom:8px">
+     <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+      <input id="bp-tog-balizas" type="checkbox" ${mostrarBalizas?'checked':''} style="accent-color:#e5b84b">
+      <span>Balizas 3D en mapa</span>
+     </label>
+     <button class="btn" id="bp-orden">${ordenObra==='area'?'Orden: Mayor área':'Orden: Más cercanas'}</button>
+    </div>
+
+    <div id="bp-obras-scroll"></div>
+
+    <div class="card" style="margin-top:8px;margin-bottom:0">
+     <div class="row">
+      <strong style="font-size:11px;letter-spacing:.05em;text-transform:uppercase">Conectar Bases Oficiales (GeoJSON)</strong>
+     </div>
+     <p class="sub" style="margin:3px 0 6px">Descarga el GeoJSON oficial de Bogotá e impórtalo para proyectar todos los proyectos en 3D:</p>
+     <button class="btn pri" id="bp-btn-gj" style="width:100%">+ Cargar GeoJSON (IDECA / IDU / Hábitat)</button>
+     <input id="bp-file-gj" type="file" accept=".geojson,.json" style="display:none" />
+     <div id="bp-gj-aviso"></div>
+     <div id="bp-db-links">
+      <a href="https://datosabiertos.bogota.gov.co/dataset/obras-distritales" target="_blank" rel="noopener">Obras Distritales ↗</a>
+      <a href="https://geoportal-idu.hub.arcgis.com/" target="_blank" rel="noopener">Geoportal IDU ↗</a>
+      <a href="https://datosabiertos.bogota.gov.co/dataset/enajenacion" target="_blank" rel="noopener">Vivienda Hábitat ↗</a>
+      <a href="https://datosabiertos.bogota.gov.co/dataset/lc" target="_blank" rel="noopener">Licencias IDECA ↗</a>
+     </div>
+    </div>
+   `
+
+   body.querySelectorAll('[data-f]').forEach(b=>{
+    b.onclick=()=>{filtroObra=b.dataset.f;redibujarBalizasObras();dibujarUI()}
+   })
+   body.querySelector('#bp-tog-balizas').onchange=e=>{mostrarBalizas=e.target.checked;redibujarBalizasObras()}
+   body.querySelector('#bp-orden').onclick=()=>{ordenObra=ordenObra==='area'?'cerca':'area';dibujarUI()}
+   const inGj=body.querySelector('#bp-file-gj')
+   body.querySelector('#bp-btn-gj').onclick=()=>inGj.click()
+   inGj.onchange=e=>importarGeoJSONOficial(e.target.files?.[0])
+
+   let lista=catalogoObras.filter(o=>filtroObra==='todos'||o.tipo===filtroObra)
+   if(ordenObra==='area')lista=lista.slice().sort((a,b)=>(b.area||0)-(a.area||0))
+   else lista=lista.slice().sort((a,b)=>hypot(a.x-p.x,a.z-p.z)-hypot(b.x-p.x,b.z-p.z))
+
+   const sc=body.querySelector('#bp-obras-scroll')
+   for(const o of lista.slice(0,40)){
+    const dist=round(hypot(o.x-p.x,o.z-p.z))
+    const colHex='#'+(TIPO_COLOR[o.tipo]||0xe5b84b).toString(16).padStart(6,'0')
+    const card=document.createElement('div')
+    card.className='card'
+    card.innerHTML=`
+     <div class="row">
+      <strong style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${o.nombre}</strong>
+      <span class="badge" style="background:${colHex}22;color:${colHex};border:1px solid ${colHex}55">${TIPO_LABEL[o.tipo]||o.tipo}</span>
+     </div>
+     <div class="sub" style="margin:3px 0">${o.entidad} · ${o.estado}</div>
+     <div class="row" style="margin-top:6px">
+      <span class="sub mono" style="margin:0">${o.dims} · ${dist>1000?(dist/1000).toFixed(1)+' km':dist+' m'}</span>
+      <div style="display:flex;gap:4px">
+       <button class="btn pri" data-volar="1">Volar aquí</button>
+       <button class="btn" data-prop="1">+ .GLB</button>
+      </div>
+     </div>
+    `
+    card.querySelector('[data-volar]').onclick=()=>volarAObra(o)
+    card.querySelector('[data-prop]').onclick=async()=>{
+     await volarAObra(o)
+     tabActiva='glb'
+     dibujarUI()
+    }
+    sc.appendChild(card)
+   }
+  }else if(tabActiva==='escenarios'){
    body.innerHTML=`
     <div class="card">
      <div style="font-weight:700;margin-bottom:6px;font-size:11px;letter-spacing:.05em;text-transform:uppercase;color:#cbd5e1">Nodos del Metro de Bogotá</div>
