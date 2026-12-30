@@ -1189,14 +1189,15 @@ function mini(){
 }
 // Nivel de los ojos a pie: sigue el piso con un retardo de 70 ms para que
 // un cambio de superficie (andén, pasarela, losa) no suba la vista de golpe.
-let ojoNivel=null
+let ojoNivel=null,vueloPajaro=null
 function cam(dt){
- enfocar(acercarLente(lenteActual(),lentePara({sentado:!!p.seat,cabina:hood,vuela:!!p.seat?.avion,tercera:jugador.cam3,interior:(piso.techoCamara??Infinity)<6,holgura:jugador.holgura,velocidad:p.v}),dt))
+ enfocar(acercarLente(lenteActual(),lentePara({sentado:!!p.seat,cabina:hood,vuela:!!p.seat?.avion||!!vueloPajaro?.activo,tercera:jugador.cam3,interior:(piso.techoCamara??Infinity)<6,holgura:jugador.holgura,velocidad:p.v}),dt))
  // Ver desde 8 cm deja 25 cm de precisión a 600 m: desde el aire el pasto y las fachadas se pelean con
  // lo que tienen detrás y titilan. Lejos del suelo sólo está cerca el propio avión. Cada cambio borra el
  // historial del suavizado (temporal.js): entre 16 y 22 m se queda como estaba.
- const corte=!precisa&&p.seat?.avion&&p.seat.nivel>(camera.near>.1?16:22)?[2.5,.22,.8][p.seat.vista]:.085
+ const corte=!precisa&&((p.seat?.avion&&p.seat.nivel>(camera.near>.1?16:22))||(vueloPajaro?.activo&&vueloPajaro.alt>22))?(vueloPajaro?.activo?2.2:[2.5,.22,.8][p.seat.vista]):.085
  if(camera.near!==corte){camera.near=corte;camera.updateProjectionMatrix()}
+ if(vueloPajaro?.activo){ojoNivel=null;vueloPajaro.actualizar(dt,camera);return}
  if(p.seat?.avion){ojoNivel=null;p.seat.camara(dt);return}
  if(referencia){camera.position.set(p.x,alturaVista,p.z);camera.rotation.set(p.pitch,-p.a,0,'YXZ');return}
  if(!p.seat){
@@ -1298,9 +1299,9 @@ function tick(now){
   let gas=Number(!!(keys.KeyW||keys.ArrowUp))-Number(!!(keys.KeyS||keys.ArrowDown))
   let s=Number(!!keys.KeyD)-Number(!!keys.KeyA),turn=Number(!!keys.ArrowRight)-Number(!!keys.ArrowLeft)
   if(gas||s||turn||fwd||right||joy.f||joy.side)soltarVista()
-  if(!p.seat)p.a+=turn*dt*1.95
+  if(!p.seat&&!vueloPajaro?.activo)p.a+=turn*dt*1.95
   let f=clamp(gas+(p.seat?0:fwd)+joy.f,-1,1),side=clamp(s+right+joy.side+(p.seat?turn:0),-1,1)
-  if(hogar.ocupado)f=side=0
+  if(hogar.ocupado||vueloPajaro?.activo)f=side=0
   let it=Math.ceil(dt/.016)
   p.seat?.leer?.(keys,joy.vuelo)
   const freno=keys.Space||joy.freno
@@ -1309,7 +1310,7 @@ function tick(now){
   // La segunda llamada sólo procesa cambios de sectores durante este cuadro.
   lucesCruce(p)
   for(let i=0;i<it;i++){
-   if(step(dt/it,f,side,freno,keys.ShiftLeft||keys.ShiftRight||joy.correr||(!p.seat&&hypot(fwd,right)>.91),piso,jugador.marcha)===2){
+   if(!vueloPajaro?.activo&&step(dt/it,f,side,freno,keys.ShiftLeft||keys.ShiftRight||joy.correr||(!p.seat&&hypot(fwd,right)>.91),piso,jugador.marcha)===2){
      if(diagnostico&&interiorMapa(p.x,p.z,9))diagnostico.espera()
      if(now-lastMsg>3300){
       say(interiorMapa(p.x,p.z,9)?tr('Cargando la siguiente cuadra…'):segun(tr('Límite del mapa · G para viajar'),tr('Límite del mapa · Cruceta ↑ para viajar')));lastMsg=now
@@ -1347,7 +1348,7 @@ function tick(now){
   medirFase?.('Movimiento')
   // El turno de las cuadras sale del presupuesto común del cuadro.
   const inicioCuadras=performance.now()
-  plan.vuelo=!!p.seat?.avion&&p.seat.nivel>0
+  plan.vuelo=(!!p.seat?.avion&&p.seat.nivel>0)||!!vueloPajaro?.activo
   ciudad.actualizar(p.x,p.z,false,cargaInicial.hidden?plan.turno((plan.vuelo?6.5:p.seat?4.8:3.5)-excesoPiso,plan.vuelo?3:1.5):0,p,undefined,dt)
   plan.gastar(performance.now()-inicioCuadras)
   medirFase?.('Cuadras')
@@ -1644,9 +1645,15 @@ if(opciones.has('sliders')){
  ;(await import('./panelGrafico.js')).sliders({ciudad,renderer,espejos:mats.sonda.espejos,ir,soltar:()=>raton?.soltar()})
 }
 
-// Capa colaborativa de propuestas urbanas (Metro, modelos .glb y pines ciudadanos).
+// Capa colaborativa BAUPLAN (Vuelo de Pájaro, Asoleamiento, Metro, modelos .glb y pines).
 if(!probar&&!paseo&&!vista&&opciones.get('propuestas')!=='0'){
- import('./propuestasUrbanas.js')
-  .then(m=>m.iniciarPropuestas({T,scene,p,altura,viajar,soltar:()=>raton?.soltar()}))
+ import('./propuestasUrbanas.js?v=bauplan2')
+  .then(m=>m.iniciarPropuestas({
+   T,scene,p,altura,viajar,
+   soltar:()=>raton?.soltar(),
+   registrarVuelo:v=>{vueloPajaro=v},
+   cambiarHora:h=>{horaControl.value=String(h);indicarHora(h);aplicarHora()},
+   obtenerHora:()=>horaLocal<0?16:horaLocal
+  }))
   .catch(e=>console.warn('No se pudo cargar propuestasUrbanas.',e))
 }

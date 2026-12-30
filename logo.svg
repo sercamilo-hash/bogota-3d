@@ -1,19 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -2 1075 414" role="img" aria-label="Bogotá 3D">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 280" role="img" aria-label="BAUPLAN">
   <defs>
-    <linearGradient id="c" x2="0" y2="1">
-      <stop stop-color="#fffdf7"/>
-      <stop offset="1" stop-color="#dcd5c9"/>
-    </linearGradient>
-    <linearGradient id="accent" x2="1" y2="0">
-      <stop stop-color="#38bdf8"/>
-      <stop offset="1" stop-color="#22c55e"/>
+    <linearGradient id="bp-line" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e5b84b" stop-opacity="0"/>
+      <stop offset="20%" stop-color="#e5b84b"/>
+      <stop offset="80%" stop-color="#e5b84b"/>
+      <stop offset="100%" stop-color="#e5b84b" stop-opacity="0"/>
     </linearGradient>
   </defs>
-  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-weight="900" text-anchor="middle">
-    <text x="548" y="274" font-size="184" letter-spacing="6" fill="#17222f">BOGOTÁ 3D</text>
-    <text x="542" y="268" font-size="184" letter-spacing="6" fill="#2b3643">BOGOTÁ 3D</text>
-    <text x="536" y="262" font-size="184" letter-spacing="6" fill="url(#c)">BOGOTÁ 3D</text>
-    <rect x="268" y="294" width="536" height="8" rx="4" fill="url(#accent)"/>
-    <text x="536" y="348" font-size="38" font-weight="700" letter-spacing="12" fill="#e2e8f0">LABORATORIO URBANO</text>
+  <!-- Architectural geometric frame mark -->
+  <g transform="translate(88, 52)" fill="none" stroke="#f8fafc" stroke-width="4">
+    <rect x="0" y="0" width="96" height="96"/>
+    <line x1="0" y1="48" x2="96" y2="48" stroke="#e5b84b" stroke-width="3"/>
+    <line x1="48" y1="0" x2="48" y2="96" stroke="#94a3b8" stroke-width="2"/>
+    <rect x="48" y="48" width="48" height="48" fill="#e5b84b" stroke="none" opacity="0.22"/>
+    <circle cx="48" cy="48" r="5" fill="#e5b84b" stroke="none"/>
   </g>
+  <!-- BAUPLAN Wordmark -->
+  <text x="220" y="132" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="116" font-weight="800" letter-spacing="18" fill="#f8fafc">BAUPLAN</text>
+  <rect x="88" y="176" width="784" height="2" fill="url(#bp-line)"/>
+  <text x="480" y="216" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="600" letter-spacing="9" fill="#94a3b8">URBAN DIGITAL TWIN · BOGOTÁ</text>
 </svg>
