@@ -1647,9 +1647,9 @@ if(opciones.has('sliders')){
 
 // Capa colaborativa BAUPLAN (Vuelo de Pájaro, Asoleamiento, Metro, modelos .glb y pines).
 if(!probar&&!paseo&&!vista&&opciones.get('propuestas')!=='0'){
- import('./propuestasUrbanas.js?v=bauplan4')
+ import('./propuestasUrbanas.js?v=bauplan5')
   .then(m=>m.iniciarPropuestas({
-   T,scene,p,altura,viajar,
+   T,scene,camera,p,altura,viajar,
    soltar:()=>raton?.soltar(),
    registrarVuelo:v=>{vueloPajaro=v},
    cambiarHora:h=>{horaControl.value=String(h);indicarHora(h);aplicarHora()},

@@ -1,5 +1,7 @@
 // BAUPLAN · Gemelo Digital de Bogotá — Desarrollo Urbano, Construcción e Infraestructura
-// Radar de obras reales (OSM/SDM/Metro + Conector GeoJSON IDECA/IDU/Hábitat), Vuelo de Pájaro, Asoleamiento, .GLB y Pines.
+// Incluye: Radar En Obra (322 proyectos + API en vivo IDECA/OSM + GeoJSON), Vuelo de Pájaro (V),
+// Modo Maqueta Arquitectónica (Clay), Raycasting de Balizas 3D, Enlace Directo a Vista,
+// Asoleamiento en vivo, Cargador .GLB con Recorte de Lote y Pines Ciudadanos.
 import {GLTFLoader} from './GLTFLoader.js'
 import {estacionesMetro,puntoMetro,cotaMetro,estacion72} from './metro.js'
 import {obras as obrasBase} from './obrasDatos.js'
@@ -7,7 +9,6 @@ import {obras as obrasBase} from './obrasDatos.js'
 const CLAVE_ESTADO='bauplan.propuestas.v1'
 const {cos,sin,PI,round,max,min,hypot}=Math
 
-// Conversión exacta entre coordenadas locales de Bogotá (metros) y Lat/Lon reales (WGS84).
 function xyALatLon(x,z){
  const n=-0.4579*x-0.889*z
  const e=0.889*x-0.4579*z
@@ -79,10 +80,8 @@ const TIPO_COLOR={
  geojson:0xa855f7
 }
 
-// Construye el catálogo unificado de proyectos en construcción e infraestructura.
 function construirCatalogoObras(){
  const items=[]
- // 1. 16 Estaciones de la Primera Línea del Metro de Bogotá
  estacionesMetro.forEach((est,idx)=>{
   const s=(est.inicio+est.fin)*0.5
   const pt=puntoMetro(s,0)
@@ -103,7 +102,6 @@ function construirCatalogoObras(){
   })
  })
 
- // 2. Obras reales de Bogotá (obrasDatos.js: OSM + SDM)
  obrasBase.forEach((o,i)=>{
   const area=round((o.largo||10)*(o.ancho||10))
   const etiqueta=o.tipo==='edificio'?'Proyecto Edificación':o.tipo==='excavacion'?'Excavación / Cimentación':o.tipo==='vial'?'Frente de Obra Vial':'Intervención Redes'
@@ -123,7 +121,6 @@ function construirCatalogoObras(){
  return items
 }
 
-// Extrae centroide [lon, lat] de cualquier geometría GeoJSON
 function centroideGeoJSON(geom){
  if(!geom||!geom.coordinates)return null
  const pts=[]
@@ -138,7 +135,6 @@ function centroideGeoJSON(geom){
  return [slon/pts.length,slat/pts.length]
 }
 
-// Propuestas demostrativas sobre la Estación Calle 72 del Metro.
 function crearPropuestasDemo(T,altura){
  const grupoBulevar=new T.Group()
  grupoBulevar.name='BAUPLAN_Bulevar_Calle72'
@@ -246,7 +242,7 @@ function crearPropuestasDemo(T,altura){
  ]
 }
 
-export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo,cambiarHora,obtenerHora}){
+export function iniciarPropuestas({T,scene,camera,p,altura,viajar,soltar,registrarVuelo,cambiarHora,obtenerHora}){
  const estado=cargarEstado()
  const loader=new GLTFLoader()
  const raiz=new T.Group()
@@ -257,20 +253,74 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  for(const pr of propuestasDemo)raiz.add(pr.grupo)
 
  // ==========================================================================
- // RADAR 3D DE PROYECTOS EN CONSTRUCCIÓN E INFRAESTRUCTURA
+ // 1. MODO MAQUETA ARQUITECTÓNICA (CLAY / WHITE MODEL)
+ // ==========================================================================
+ let modoMaqueta=false
+ let timerMaqueta=null
+ const materialesOrig=new WeakMap()
+ const mallasEnMaqueta=new Set()
+ const matMaqueta=new T.MeshStandardMaterial({color:0xe2e5ea,roughness:0.92,metalness:0.02})
+
+ function esDentroDeRaiz(obj){
+  let cur=obj
+  while(cur){if(cur===raiz)return true;cur=cur.parent}
+  return false
+ }
+
+ function aplicarMaquetaEscena(){
+  if(!modoMaqueta)return
+  scene.traverse(o=>{
+   if(!o.isMesh||!o.material||o.isSkinnedMesh)return
+   if(esDentroDeRaiz(o))return
+   if(mallasEnMaqueta.has(o))return
+   const m=Array.isArray(o.material)?o.material[0]:o.material
+   // Respetar cielo, nubes, agua transparente y efectos sin profundidad
+   if(!m||m.depthWrite===false||m.side===T.BackSide)return
+   materialesOrig.set(o,o.material)
+   o.material=matMaqueta
+   mallasEnMaqueta.add(o)
+  })
+ }
+
+ function restaurarMaquetaEscena(){
+  for(const o of mallasEnMaqueta){
+   const orig=materialesOrig.get(o)
+   if(orig)o.material=orig
+  }
+  mallasEnMaqueta.clear()
+ }
+
+ function alternarMaqueta(forzar){
+  const nuevo=typeof forzar==='boolean'?forzar:!modoMaqueta
+  modoMaqueta=nuevo
+  if(modoMaqueta){
+   aplicarMaquetaEscena()
+   clearInterval(timerMaqueta)
+   timerMaqueta=setInterval(aplicarMaquetaEscena,1200)
+   mostrarToast('Modo Maqueta Arquitectónica activado')
+  }else{
+   clearInterval(timerMaqueta)
+   timerMaqueta=null
+   restaurarMaquetaEscena()
+   mostrarToast('Texturas reales restauradas')
+  }
+  btnMaqueta?.classList.toggle('activo',modoMaqueta)
+ }
+
+ // ==========================================================================
+ // 2. RADAR 3D DE PROYECTOS EN CONSTRUCCIÓN + RAYCASTING
  // ==========================================================================
  const catalogoObras=construirCatalogoObras()
  let filtroObra='todos'
- let ordenObra='area' // 'area' | 'cerca'
+ let ordenObra='area'
  let mostrarBalizas=true
 
  const grupoBalizas=new T.Group()
  grupoBalizas.name='BAUPLAN_Balizas_Obras'
  raiz.add(grupoBalizas)
 
- // Geometrías y materiales compartidos (óptimo para 60 FPS con 300+ balizas)
- const geoPoste=new T.CylinderGeometry(0.35,0.35,28,6)
- const geoCabeza=new T.OctahedronGeometry(2.8,0)
+ const geoPoste=new T.CylinderGeometry(0.42,0.42,28,6)
+ const geoCabeza=new T.OctahedronGeometry(3.2,0)
  const matPoste=new T.MeshBasicMaterial({color:0xf8fafc,transparent:true,opacity:0.45})
  const matsTipo={}
  for(const [k,col] of Object.entries(TIPO_COLOR)){
@@ -289,9 +339,11 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    const poste=new T.Mesh(geoPoste,matPoste)
    poste.scale.y=(22+hExtra)/28
    poste.position.y=(22+hExtra)*0.5
+   poste.userData.obra=o
    g.add(poste)
    const cab=new T.Mesh(geoCabeza,matsTipo[o.tipo]||matsTipo.edificio)
-   cab.position.y=22+hExtra+2.5
+   cab.position.y=22+hExtra+2.8
+   cab.userData.obra=o
    g.add(cab)
    grupoBalizas.add(g)
   }
@@ -310,7 +362,6 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
      const c=centroideGeoJSON(ft.geometry)
      if(!c)return
      const [lon,lat]=c
-     // Filtrar coordenadas válidas dentro del área metropolitana de Bogotá
      if(lat<4.3||lat>4.95||lon<-74.35||lon>-73.9)return
      const xy=latLonAXy(lat,lon)
      const props=ft.properties||{}
@@ -356,7 +407,6 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    if(!res.ok)throw new Error('HTTP '+res.status)
    const data=await res.json()
    const lista=Array.isArray(data.proyectos)?data.proyectos:[]
-   // Limpiar registros sincronizados anteriores para evitar duplicados
    for(let i=catalogoObras.length-1;i>=0;i--){
     if(catalogoObras[i].sincronizado)catalogoObras.splice(i,1)
    }
@@ -391,12 +441,64 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   }
  }
 
- // Modelos .glb / bloques subidos por el usuario
+ // ==========================================================================
+ // 3. MODELOS .GLB + RECORTE / DESPEJE DE EDIFICIOS EXISTENTES
+ // ==========================================================================
  const modelosUsuario=[]
  let modeloSel=null
  let nextModeloId=1
+ const ocultosPorLote=new Set()
+ const boxTmp=new T.Box3(),ctrTmp=new T.Vector3(),szTmp=new T.Vector3()
 
- // Pines ciudadanos 3D
+ // Aro indicador en el suelo para el radio de despeje del lote
+ const aroDespeje=new T.Mesh(
+  new T.RingGeometry(0.94,1.0,48),
+  new T.MeshBasicMaterial({color:0xe5b84b,side:T.DoubleSide,transparent:true,opacity:0.75})
+ )
+ aroDespeje.rotation.x=-PI/2
+ aroDespeje.visible=false
+ raiz.add(aroDespeje)
+
+ function actualizarDespejeLotes(){
+  for(const o of ocultosPorLote)o.visible=true
+  ocultosPorLote.clear()
+
+  const activos=modelosUsuario.filter(m=>m.despeje>0)
+  const sel=modelosUsuario.find(m=>m.id===modeloSel)
+  if(sel&&sel.despeje>0){
+   aroDespeje.visible=true
+   aroDespeje.position.set(sel.x,altura(sel.x,sel.z)+0.35,sel.z)
+   aroDespeje.scale.set(sel.despeje,sel.despeje,1)
+  }else{
+   aroDespeje.visible=false
+  }
+
+  if(!activos.length)return
+
+  scene.traverse(o=>{
+   if(!o.isMesh||!o.visible||!o.geometry||o.isSkinnedMesh)return
+   if(esDentroDeRaiz(o))return
+   if(o.userData?.calleFija)return
+   if(!o.geometry.boundingBox)o.geometry.computeBoundingBox()
+   if(!o.geometry.boundingBox)return
+   boxTmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld)
+   boxTmp.getSize(szTmp)
+   // Ignorar planos de suelo/vías bajas o mallas gigantes de terreno/cielo
+   if(szTmp.y<2.2||szTmp.x>180||szTmp.z>180)return
+   boxTmp.getCenter(ctrTmp)
+   for(const m of activos){
+    if(hypot(ctrTmp.x-m.x,ctrTmp.z-m.z)<=m.despeje){
+     o.visible=false
+     ocultosPorLote.add(o)
+     break
+    }
+   }
+  })
+ }
+
+ // ==========================================================================
+ // 4. PINES CIUDADANOS 3D
+ // ==========================================================================
  const grupoPines=new T.Group()
  grupoPines.name='BAUPLAN_Pines'
  raiz.add(grupoPines)
@@ -464,7 +566,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  redibujarPines3D()
 
  // ==========================================================================
- // MODO NAVEGACIÓN: VUELO DE PÁJARO (DRONE / ÓRBITA ARQUITECTÓNICA)
+ // 5. MODO VUELO DE PÁJARO + RAYCASTING DE BALIZAS
  // ==========================================================================
  const teclasVuelo={}
  const vuelo={
@@ -472,7 +574,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   alt:95,
   yaw:0,
   pitch:-0.68,
-  actualizar(dt,camera){
+  actualizar(dt,cam){
    const boost=(teclasVuelo.ShiftLeft||teclasVuelo.ShiftRight)?2.5:1
    const vel=max(26,this.alt*0.9)*boost*dt
    const fx=sin(this.yaw),fz=-cos(this.yaw)
@@ -487,8 +589,8 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    if(teclasVuelo.KeyQ||teclasVuelo.ControlLeft)this.alt=max(14,this.alt-velAlt)
 
    p.a=this.yaw
-   camera.position.set(p.x,this.alt,p.z)
-   camera.rotation.set(this.pitch,-this.yaw,0,'YXZ')
+   cam.position.set(p.x,this.alt,p.z)
+   cam.rotation.set(this.pitch,-this.yaw,0,'YXZ')
    actualizarHudVuelo()
   }
  }
@@ -512,9 +614,13 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  addEventListener('keyup',e=>{teclasVuelo[e.code]=false},true)
 
  const canvasJuego=document.querySelector('#game')
- let arrastrandoVuelo=false,ux=0,uy=0
+ const raycaster=new T.Raycaster()
+ const ndc=new T.Vector2()
+ let arrastrandoVuelo=false,ux=0,uy=0,downX=0,downY=0
+
  if(canvasJuego){
   canvasJuego.addEventListener('pointerdown',e=>{
+   downX=e.clientX;downY=e.clientY
    if(!vuelo.activo)return
    arrastrandoVuelo=true;ux=e.clientX;uy=e.clientY
    soltar?.()
@@ -526,6 +632,23 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    vuelo.yaw-=dx*0.005
    vuelo.pitch=max(-1.48,min(-0.08,vuelo.pitch-dy*0.0045))
   })
+  canvasJuego.addEventListener('pointerup',e=>{
+   const moved=hypot(e.clientX-downX,e.clientY-downY)
+   arrastrandoVuelo=false
+   // Clic limpio sobre una baliza 3D en escena
+   if(moved<6&&mostrarBalizas&&camera&&grupoBalizas.children.length){
+    const rect=canvasJuego.getBoundingClientRect()
+    ndc.x=((e.clientX-rect.left)/rect.width)*2-1
+    ndc.y=-((e.clientY-rect.top)/rect.height)*2+1
+    raycaster.setFromCamera(ndc,camera)
+    const hits=raycaster.intersectObjects(grupoBalizas.children,true)
+    const obra=hits.find(h=>h.object?.userData?.obra)?.object?.userData?.obra
+    if(obra){
+     soltar?.()
+     mostrarFichaObra(obra)
+    }
+   }
+  })
   addEventListener('pointerup',()=>{arrastrandoVuelo=false})
   canvasJuego.addEventListener('wheel',e=>{
    if(!vuelo.activo)return
@@ -536,18 +659,18 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
  }
 
  // ==========================================================================
- // INTERFAZ ESTUDIO ARQUITECTÓNICO OSCURO — BAUPLAN
+ // 6. INTERFAZ ESTUDIO ARQUITECTÓNICO OSCURO — BAUPLAN
  // ==========================================================================
  const style=document.createElement('style')
  style.textContent=`
-  #bp-bar{position:fixed;right:14px;top:14px;z-index:99990;display:flex;align-items:center;gap:8px;font-family:system-ui,-apple-system,sans-serif}
-  .bp-topbtn{all:unset;cursor:pointer;background:#0b0d11eb;color:#f8fafc;border:1px solid #262b35;border-radius:6px;padding:8px 12px;font:600 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.08em;text-transform:uppercase;box-shadow:0 8px 24px #0008;backdrop-filter:blur(10px);display:flex;align-items:center;gap:7px;transition:border-color .15s,background .15s}
+  #bp-bar{position:fixed;right:14px;top:14px;z-index:99990;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:6px;font-family:system-ui,-apple-system,sans-serif;max-width:calc(100vw - 28px)}
+  .bp-topbtn{all:unset;cursor:pointer;background:#0b0d11eb;color:#f8fafc;border:1px solid #262b35;border-radius:6px;padding:8px 11px;font:600 10.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.07em;text-transform:uppercase;box-shadow:0 8px 24px #0008;backdrop-filter:blur(10px);display:flex;align-items:center;gap:6px;transition:border-color .15s,background .15s}
   .bp-topbtn:hover{border-color:#e5b84b;background:#14171df2}
   .bp-topbtn.activo{background:#e5b84b;color:#0b0d11;border-color:#e5b84b}
   .bp-topbtn .dot{width:7px;height:7px;border-radius:50%;background:#e5b84b}
   .bp-topbtn.activo .dot{background:#0b0d11}
 
-  #bp-flight-hud{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99990;background:#0b0d11eb;color:#f8fafc;border:1px solid #262b35;border-radius:8px;padding:8px 12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;box-shadow:0 12px 32px #000a;backdrop-filter:blur(12px);max-width:calc(100vw - 24px);font:11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace}
+  #bp-flight-hud{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:99990;background:#0b0d11eb;color:#f8fafc;border:1px solid #262b35;border-radius:8px;padding:8px 12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:7px;box-shadow:0 12px 32px #000a;backdrop-filter:blur(12px);max-width:calc(100vw - 24px);font:11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace}
   #bp-flight-hud.oculto{display:none}
   #bp-flight-hud .tag{color:#e5b84b;font-weight:700;letter-spacing:.08em}
   #bp-flight-hud .sep{width:1px;height:14px;background:#262b35}
@@ -555,12 +678,18 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   #bp-flight-hud .fbtn:hover{border-color:#e5b84b;color:#fff}
   #bp-flight-hud .fbtn.pri{background:#e5b84b;color:#0b0d11;border-color:#e5b84b}
 
+  #bp-ficha{position:fixed;left:14px;bottom:76px;z-index:99990;width:300px;max-width:calc(100vw - 28px);background:#0b0d11f4;color:#f8fafc;border:1px solid #e5b84b88;border-radius:8px;padding:12px;font:12px/1.4 system-ui,sans-serif;box-shadow:0 14px 36px #000b;backdrop-filter:blur(14px)}
+  #bp-ficha.oculto{display:none}
+
+  #bp-toast{position:fixed;top:58px;left:50%;transform:translateX(-50%);z-index:99995;background:#0b0d11f4;color:#e5b84b;border:1px solid #e5b84b66;border-radius:6px;padding:7px 14px;font:600 11px/1.2 ui-monospace,monospace;letter-spacing:.04em;opacity:0;pointer-events:none;transition:opacity .2s}
+  #bp-toast.ver{opacity:1}
+
   #bp-panel{position:fixed;right:14px;top:56px;z-index:99990;width:356px;max-width:calc(100vw - 28px);max-height:calc(100vh - 76px);overflow:auto;background:#0b0d11f4;color:#f8fafc;border:1px solid #262b35;border-radius:8px;padding:14px;font:12px/1.45 system-ui,-apple-system,sans-serif;box-shadow:0 16px 40px #000b;backdrop-filter:blur(14px);user-select:none}
   #bp-panel.oculto{display:none}
-  #bp-panel *{box-sizing:border-box}
+  #bp-panel *,#bp-ficha *{box-sizing:border-box}
   #bp-panel h3{margin:0;font:800 13px/1.2 system-ui,sans-serif;letter-spacing:.14em;color:#f8fafc}
-  #bp-panel .sub{color:#94a3b8;font-size:11px;margin:2px 0 0}
-  #bp-panel .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  #bp-panel .sub,#bp-ficha .sub{color:#94a3b8;font-size:11px;margin:2px 0 0}
+  #bp-panel .mono,#bp-ficha .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
   #bp-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;margin:10px 0;background:#14171d;padding:3px;border:1px solid #262b35;border-radius:6px}
   #bp-tabs button{all:unset;text-align:center;padding:6px 2px;border-radius:4px;cursor:pointer;font:600 9.5px/1.2 ui-monospace,monospace;letter-spacing:.04em;text-transform:uppercase;color:#94a3b8}
   #bp-tabs button.act{background:#e5b84b;color:#0b0d11}
@@ -569,15 +698,15 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   #bp-panel .kpi{background:#14171d;border:1px solid #262b35;border-radius:5px;padding:6px 4px;text-align:center}
   #bp-panel .kpi b{display:block;font:700 14px/1.1 ui-monospace,monospace;color:#f8fafc}
   #bp-panel .kpi span{font:600 9px/1.2 ui-monospace,monospace;color:#94a3b8;text-transform:uppercase}
-  #bp-panel .row{display:flex;align-items:center;justify-content:space-between;gap:6px}
-  #bp-panel .btn{all:unset;cursor:pointer;background:#1d222b;border:1px solid #2d3442;color:#f1f5f9;padding:5px 8px;border-radius:4px;font:600 10.5px/1.2 system-ui,sans-serif;text-align:center}
-  #bp-panel .btn:hover{border-color:#e5b84b;color:#fff}
-  #bp-panel .btn.pri{background:#e5b84b;border-color:#e5b84b;color:#0b0d11}
+  #bp-panel .row,#bp-ficha .row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+  #bp-panel .btn,#bp-ficha .btn{all:unset;cursor:pointer;background:#1d222b;border:1px solid #2d3442;color:#f1f5f9;padding:5px 8px;border-radius:4px;font:600 10.5px/1.2 system-ui,sans-serif;text-align:center}
+  #bp-panel .btn:hover,#bp-ficha .btn:hover{border-color:#e5b84b;color:#fff}
+  #bp-panel .btn.pri,#bp-ficha .btn.pri{background:#e5b84b;border-color:#e5b84b;color:#0b0d11}
   #bp-panel .btn.ok{background:#15803d;border-color:#15803d;color:#fff}
   #bp-panel .btn.pel{background:#9f1239;border-color:#9f1239;color:#fff}
   #bp-panel .pill{all:unset;cursor:pointer;background:#14171d;border:1px solid #262b35;color:#94a3b8;padding:3px 7px;border-radius:4px;font:600 10px/1.2 ui-monospace,monospace}
   #bp-panel .pill.act{background:#e5b84b;color:#0b0d11;border-color:#e5b84b}
-  #bp-panel .badge{font:600 9.5px/1 ui-monospace,monospace;padding:3px 5px;border-radius:3px;text-transform:uppercase}
+  #bp-panel .badge,#bp-ficha .badge{font:600 9.5px/1 ui-monospace,monospace;padding:3px 5px;border-radius:3px;text-transform:uppercase}
   #bp-panel input[type=text],#bp-panel textarea,#bp-panel select{width:100%;background:#0b0d11;color:#f8fafc;border:1px solid #262b35;border-radius:4px;padding:6px 8px;font:12px system-ui;margin-top:5px}
   #bp-panel input[type=range]{width:100%;accent-color:#e5b84b;margin:3px 0 6px}
   #bp-panel label{display:block;font-size:11px;color:#cbd5e1;margin-top:4px}
@@ -586,20 +715,33 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   #bp-drop.over{border-color:#e5b84b;background:#e5b84b14}
   #bp-coords{font:10px ui-monospace,monospace;color:#94a3b8;background:#14171d;border:1px solid #262b35;padding:6px 8px;border-radius:4px;margin:8px 0}
   #bp-aviso,#bp-gj-aviso{font-size:11px;color:#e5b84b;margin-top:4px;min-height:14px}
-  #bp-obras-scroll{max-height:270px;overflow-y:auto;padding-right:2px}
+  #bp-obras-scroll{max-height:255px;overflow-y:auto;padding-right:2px}
   #bp-db-links{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:6px}
   #bp-db-links a{text-decoration:none;color:#cbd5e1;background:#0b0d11;border:1px solid #262b35;border-radius:4px;padding:5px 6px;font:600 10px/1.2 ui-monospace,monospace;text-align:center}
   #bp-db-links a:hover{border-color:#e5b84b;color:#fff}
  `
  document.head.appendChild(style)
 
+ const toastEl=document.createElement('div')
+ toastEl.id='bp-toast'
+ document.body.appendChild(toastEl)
+ let toastTimer=null
+ function mostrarToast(msg){
+  toastEl.textContent=msg
+  toastEl.classList.add('ver')
+  clearTimeout(toastTimer)
+  toastTimer=setTimeout(()=>toastEl.classList.remove('ver'),2600)
+ }
+
  const bar=document.createElement('div')
  bar.id='bp-bar'
  bar.innerHTML=`
-  <button id="bp-btn-vuelo" class="bp-topbtn" title="Activar o salir de Vuelo de Pájaro (tecla V)"><span>Vuelo de Pájaro [V]</span></button>
+  <button id="bp-btn-maqueta" class="bp-topbtn" title="Alternar Modo Maqueta Arquitectónica (blanco mate)"><span>Maqueta</span></button>
+  <button id="bp-btn-vuelo" class="bp-topbtn" title="Activar o salir de Vuelo de Pájaro (tecla V)"><span>Vuelo [V]</span></button>
   <button id="bp-btn-studio" class="bp-topbtn"><span class="dot"></span><span>BAUPLAN [U]</span></button>
  `
  document.body.appendChild(bar)
+ const btnMaqueta=bar.querySelector('#bp-btn-maqueta')
  const btnVuelo=bar.querySelector('#bp-btn-vuelo')
  const btnStudio=bar.querySelector('#bp-btn-studio')
 
@@ -615,19 +757,73 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   <button class="fbtn" id="bp-alt-up">+25m</button>
   <button class="fbtn" id="bp-iso">45° ISO</button>
   <button class="fbtn" id="bp-top">90° PLANTA</button>
-  <button class="fbtn pri" id="bp-land">Aterrizar aquí</button>
+  <button class="fbtn" id="bp-share-v">Copiar vista</button>
+  <button class="fbtn pri" id="bp-land">Aterrizar</button>
  `
  document.body.appendChild(hudVuelo)
+
+ const fichaEl=document.createElement('div')
+ fichaEl.id='bp-ficha'
+ fichaEl.className='oculto'
+ document.body.appendChild(fichaEl)
 
  const panel=document.createElement('div')
  panel.id='bp-panel'
  panel.className='oculto'
  document.body.appendChild(panel)
 
- for(const el of [bar,hudVuelo,panel]){
+ for(const el of [bar,hudVuelo,fichaEl,panel]){
   for(const ev of ['pointerdown','mousedown','click','wheel','keydown','keyup']){
    el.addEventListener(ev,e=>e.stopPropagation())
   }
+ }
+
+ function mostrarFichaObra(o){
+  const ll=xyALatLon(o.x,o.z)
+  const colHex='#'+(TIPO_COLOR[o.tipo]||0xe5b84b).toString(16).padStart(6,'0')
+  fichaEl.classList.remove('oculto')
+  fichaEl.innerHTML=`
+   <div class="row" style="margin-bottom:4px">
+    <span class="badge" style="background:${colHex}22;color:${colHex};border:1px solid ${colHex}55">${TIPO_LABEL[o.tipo]||o.tipo}</span>
+    <button class="btn" id="bp-ficha-x">✕</button>
+   </div>
+   <div style="font-weight:700;font-size:13px;color:#fff">${o.nombre}</div>
+   <div class="sub">${o.entidad}</div>
+   <div class="sub" style="color:#e2e8f0;margin-top:4px">${o.estado} · ${o.dims}</div>
+   <div class="sub mono" style="margin-top:3px">${ll.lat.toFixed(5)}° N, ${Math.abs(ll.lon).toFixed(5)}° O · Fuente: ${o.fuente}</div>
+   <div class="row" style="margin-top:8px">
+    <button class="btn pri" id="bp-ficha-volar" style="flex:1">Volar cerca</button>
+    <button class="btn" id="bp-ficha-glb" style="flex:1">+ Montar .GLB</button>
+   </div>
+  `
+  fichaEl.querySelector('#bp-ficha-x').onclick=()=>fichaEl.classList.add('oculto')
+  fichaEl.querySelector('#bp-ficha-volar').onclick=()=>volarAObra(o)
+  fichaEl.querySelector('#bp-ficha-glb').onclick=async()=>{
+   await volarAObra(o)
+   tabActiva='glb'
+   alternarPanel(true)
+  }
+ }
+
+ function copiarEnlaceVista(){
+  const u=new URL(location.href)
+  u.searchParams.set('x',p.x.toFixed(1))
+  u.searchParams.set('z',p.z.toFixed(1))
+  u.searchParams.set('a',(vuelo.activo?vuelo.yaw:p.a).toFixed(2))
+  u.searchParams.set('hora',String(obtenerHora?.()??16))
+  if(vuelo.activo){
+   u.searchParams.set('vuelo','1')
+   u.searchParams.set('alt',String(round(vuelo.alt)))
+   u.searchParams.set('pitch',vuelo.pitch.toFixed(2))
+  }else{
+   u.searchParams.delete('vuelo')
+   u.searchParams.delete('alt')
+   u.searchParams.delete('pitch')
+  }
+  if(modoMaqueta)u.searchParams.set('maqueta','1')
+  else u.searchParams.delete('maqueta')
+  navigator.clipboard?.writeText(u.toString()).catch(()=>{})
+  mostrarToast('Enlace de vista copiado al portapapeles')
  }
 
  let tabActiva='obras'
@@ -652,11 +848,13 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   actualizarHudVuelo()
  }
 
+ btnMaqueta.onclick=()=>alternarMaqueta()
  btnVuelo.onclick=()=>alternarVuelo()
  hudVuelo.querySelector('#bp-alt-dn').onclick=()=>{vuelo.alt=max(14,vuelo.alt-25);actualizarHudVuelo()}
  hudVuelo.querySelector('#bp-alt-up').onclick=()=>{vuelo.alt=min(350,vuelo.alt+25);actualizarHudVuelo()}
  hudVuelo.querySelector('#bp-iso').onclick=()=>{vuelo.pitch=-0.68}
  hudVuelo.querySelector('#bp-top').onclick=()=>{vuelo.pitch=-1.48}
+ hudVuelo.querySelector('#bp-share-v').onclick=copiarEnlaceVista
  hudVuelo.querySelector('#bp-land').onclick=()=>alternarVuelo(false)
 
  function alternarPanel(forzar){
@@ -695,6 +893,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   m.obj.position.set(m.x,ySuelo+m.dy,m.z)
   m.obj.rotation.y=(m.rot*PI)/180
   m.obj.scale.setScalar(m.escala)
+  actualizarDespejeLotes()
  }
 
  function agregarObjetoUsuario(nombre,obj,info){
@@ -703,13 +902,13 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   const z=round((p.z-cos(p.a)*dist)*10)/10
   const item={
    id:nextModeloId++,
-   nombre,obj,x,z,dy:0,rot:0,escala:1,
+   nombre,obj,x,z,dy:0,rot:0,escala:1,despeje:0,
    mallas:info.mallas,tris:info.tris
   }
-  actualizarTransformModelo(item)
   raiz.add(obj)
   modelosUsuario.push(item)
   modeloSel=item.id
+  actualizarTransformModelo(item)
   dibujarUI()
  }
 
@@ -768,11 +967,12 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    plataforma:'BAUPLAN · Gemelo Digital de Bogotá',
    generadoEn:new Date().toISOString(),
    horaSolar:obtenerHora?.()??16,
+   modoMaqueta,
    totalProyectosEnObra:catalogoObras.length,
    escenariosActivos:propuestasDemo.filter(pr=>pr.grupo.visible).map(pr=>pr.id),
    votos:estado.votos,
    modelosUsuario:modelosUsuario.map(m=>({
-    nombre:m.nombre,x:m.x,z:m.z,dy:m.dy,rot:m.rot,escala:m.escala,
+    nombre:m.nombre,x:m.x,z:m.z,dy:m.dy,rot:m.rot,escala:m.escala,despejeRadio:m.despeje,
     coords:xyALatLon(m.x,m.z),triangulos:m.tris
    })),
    pines:estado.pines.map(pin=>({...pin,coords:xyALatLon(pin.x,pin.z)}))
@@ -818,11 +1018,12 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    </div>
    <div id="bp-body"></div>
    <div class="row" style="margin-top:8px;padding-top:8px;border-top:1px solid #262b35">
-    <span class="sub mono" style="margin:0">[V] Vuelo · [U] Panel</span>
+    <button class="btn" id="bp-copiar-vista">Copiar vista</button>
     <button class="btn" id="bp-export">Exportar JSON</button>
    </div>
   `
   panel.querySelector('#bp-cerrar').onclick=()=>alternarPanel(false)
+  panel.querySelector('#bp-copiar-vista').onclick=copiarEnlaceVista
   panel.querySelector('#bp-export').onclick=exportarJSON
   panel.querySelectorAll('#bp-tabs button').forEach(b=>{
    b.onclick=()=>{tabActiva=b.dataset.t;dibujarUI()}
@@ -865,7 +1066,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
     <div class="row" style="margin-bottom:8px">
      <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer">
       <input id="bp-tog-balizas" type="checkbox" ${mostrarBalizas?'checked':''} style="accent-color:#e5b84b">
-      <span>Balizas 3D en mapa</span>
+      <span>Balizas 3D (clicables)</span>
      </label>
      <button class="btn" id="bp-orden">${ordenObra==='area'?'Orden: Mayor área':'Orden: Más cercanas'}</button>
     </div>
@@ -926,7 +1127,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
       </div>
      </div>
     `
-    card.querySelector('[data-volar]').onclick=()=>volarAObra(o)
+    card.querySelector('[data-volar]').onclick=()=>{volarAObra(o);mostrarFichaObra(o)}
     card.querySelector('[data-prop]').onclick=async()=>{
      await volarAObra(o)
      tabActiva='glb'
@@ -1019,7 +1220,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
        <span class="sub mono" style="margin:0">${m.tris.toLocaleString()} tris</span>
       </div>
      `
-     row.onclick=()=>{modeloSel=m.id;dibujarUI()}
+     row.onclick=()=>{modeloSel=m.id;actualizarDespejeLotes();dibujarUI()}
      lista.appendChild(row)
     }
 
@@ -1047,6 +1248,9 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
      <label>Escala <b id="v-esc">${sel.escala}×</b>
       <input id="r-esc" type="range" min="0.1" max="6" step="0.1" value="${sel.escala}">
      </label>
+     <label>Despejar lote (ocultar edificios) <b id="v-desp">${sel.despeje} m</b>
+      <input id="r-desp" type="range" min="0" max="80" step="2" value="${sel.despeje}">
+     </label>
      <div class="row" style="margin-top:6px">
       <button class="btn pri" id="bp-traer" style="flex:1">Traer aquí</button>
       <button class="btn" id="bp-ir-m" style="flex:1">Ir al modelo</button>
@@ -1057,6 +1261,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
     ctrl.querySelector('#r-dy').oninput=e=>{sel.dy=+e.target.value;ctrl.querySelector('#v-dy').textContent=sel.dy+' m';actualizarTransformModelo(sel)}
     ctrl.querySelector('#r-rot').oninput=e=>{sel.rot=+e.target.value;ctrl.querySelector('#v-rot').textContent=sel.rot+'°';actualizarTransformModelo(sel)}
     ctrl.querySelector('#r-esc').oninput=e=>{sel.escala=+e.target.value;ctrl.querySelector('#v-esc').textContent=sel.escala+'×';actualizarTransformModelo(sel)}
+    ctrl.querySelector('#r-desp').oninput=e=>{sel.despeje=+e.target.value;ctrl.querySelector('#v-desp').textContent=sel.despeje+' m';actualizarDespejeLotes()}
     ctrl.querySelector('#bp-traer').onclick=()=>{
      const dist=vuelo.activo?0:18
      sel.x=round((p.x+sin(p.a)*dist)*10)/10
@@ -1070,6 +1275,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
      const i=modelosUsuario.findIndex(m=>m.id===sel.id)
      if(i>=0)modelosUsuario.splice(i,1)
      modeloSel=modelosUsuario[0]?.id??null
+     actualizarDespejeLotes()
      dibujarUI()
     }
     lista.appendChild(ctrl)
@@ -1132,5 +1338,33 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
     lp.appendChild(c)
    }
   }
+ }
+
+ // ==========================================================================
+ // 7. RESTAURAR VISTA DESDE ENLACE COMPARTIDO (?x=&z=&vuelo=1&alt=&maqueta=1)
+ // ==========================================================================
+ const qp=new URLSearchParams(location.search)
+ if(qp.has('x')||qp.has('maqueta')||qp.has('vuelo')){
+  const aplicarVistaUrl=async()=>{
+   if(qp.has('hora')){
+    const h=parseFloat(qp.get('hora'))
+    if(!isNaN(h))cambiarHora?.(h)
+   }
+   if(qp.get('maqueta')==='1')alternarMaqueta(true)
+   if(qp.has('x')&&qp.has('z')){
+    const ux=parseFloat(qp.get('x')),uz=parseFloat(qp.get('z')),ua=parseFloat(qp.get('a')||'0')
+    if(!isNaN(ux)&&!isNaN(uz)){
+     await viajar(ux,uz,isNaN(ua)?0:ua,0.08,'Vista BAUPLAN')
+    }
+   }
+   if(qp.get('vuelo')==='1'){
+    const alt=parseFloat(qp.get('alt')||'95')
+    const pitch=parseFloat(qp.get('pitch')||'-0.68')
+    if(!isNaN(alt))vuelo.alt=max(14,min(350,alt))
+    if(!isNaN(pitch))vuelo.pitch=max(-1.48,min(-0.08,pitch))
+    alternarVuelo(true)
+   }
+  }
+  addEventListener('juego-listo',()=>setTimeout(aplicarVistaUrl,400),{once:true})
  }
 }
