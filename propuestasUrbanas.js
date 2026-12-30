@@ -346,6 +346,51 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
   reader.readAsText(file)
  }
 
+ let estadoSync=''
+ async function sincronizarBasesOficiales(){
+  estadoSync='Consultando IDECA + OpenStreetMap en vivo…'
+  const av=panel.querySelector('#bp-gj-aviso')
+  if(av)av.textContent=estadoSync
+  try{
+   const res=await fetch('/api/obras-oficiales')
+   if(!res.ok)throw new Error('HTTP '+res.status)
+   const data=await res.json()
+   const lista=Array.isArray(data.proyectos)?data.proyectos:[]
+   // Limpiar registros sincronizados anteriores para evitar duplicados
+   for(let i=catalogoObras.length-1;i>=0;i--){
+    if(catalogoObras[i].sincronizado)catalogoObras.splice(i,1)
+   }
+   let agregados=0
+   for(const pr of lista){
+    if(typeof pr.lat!=='number'||typeof pr.lon!=='number')continue
+    const xy=latLonAXy(pr.lat,pr.lon)
+    catalogoObras.unshift({
+     id:pr.id||`live-${agregados}`,
+     tipo:'geojson',
+     sincronizado:true,
+     nombre:pr.nombre||'Proyecto Oficial',
+     entidad:pr.entidad||pr.fuente||'Base Oficial',
+     estado:pr.estado||'En obra',
+     x:round(xy.x*10)/10,
+     z:round(xy.z*10)/10,
+     area:1500,
+     dims:`${pr.lat.toFixed(4)}° N, ${Math.abs(pr.lon).toFixed(4)}° O`,
+     fuente:pr.fuente||'API Oficial'
+    })
+    agregados++
+   }
+   const resumen=(data.fuentes||[]).map(f=>`${f.nombre}: ${f.estado==='ok'?f.total:'offline'}`).join(' · ')
+   estadoSync=agregados?`En vivo: ${agregados} proyectos (${resumen})`:`Sin datos nuevos (${resumen})`
+   if(agregados){filtroObra='geojson';mostrarBalizas=true;redibujarBalizasObras()}
+   dibujarUI()
+  }catch(e){
+   console.warn('Error sincronizando API oficial:',e)
+   estadoSync='No se pudo conectar con /api/obras-oficiales. Puedes cargar un GeoJSON manual.'
+   const av2=panel.querySelector('#bp-gj-aviso')
+   if(av2)av2.textContent=estadoSync
+  }
+ }
+
  // Modelos .glb / bloques subidos por el usuario
  const modelosUsuario=[]
  let modeloSel=null
@@ -829,12 +874,15 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
 
     <div class="card" style="margin-top:8px;margin-bottom:0">
      <div class="row">
-      <strong style="font-size:11px;letter-spacing:.05em;text-transform:uppercase">Conectar Bases Oficiales (GeoJSON)</strong>
+      <strong style="font-size:11px;letter-spacing:.05em;text-transform:uppercase">Bases Oficiales de Bogotá</strong>
      </div>
-     <p class="sub" style="margin:3px 0 6px">Descarga el GeoJSON oficial de Bogotá e impórtalo para proyectar todos los proyectos en 3D:</p>
-     <button class="btn pri" id="bp-btn-gj" style="width:100%">+ Cargar GeoJSON (IDECA / IDU / Hábitat)</button>
+     <p class="sub" style="margin:3px 0 6px">Consulta en vivo IDECA (Obras Públicas) + OpenStreetMap vía Cloudflare Worker, o carga un GeoJSON local:</p>
+     <div style="display:flex;flex-direction:column;gap:5px">
+      <button class="btn pri" id="bp-btn-sync" style="width:100%">↻ Sincronizar en vivo (IDECA + OSM)</button>
+      <button class="btn" id="bp-btn-gj" style="width:100%">+ Cargar GeoJSON manual</button>
+     </div>
      <input id="bp-file-gj" type="file" accept=".geojson,.json" style="display:none" />
-     <div id="bp-gj-aviso"></div>
+     <div id="bp-gj-aviso">${estadoSync}</div>
      <div id="bp-db-links">
       <a href="https://datosabiertos.bogota.gov.co/dataset/obras-distritales" target="_blank" rel="noopener">Obras Distritales ↗</a>
       <a href="https://geoportal-idu.hub.arcgis.com/" target="_blank" rel="noopener">Geoportal IDU ↗</a>
@@ -849,6 +897,7 @@ export function iniciarPropuestas({T,scene,p,altura,viajar,soltar,registrarVuelo
    })
    body.querySelector('#bp-tog-balizas').onchange=e=>{mostrarBalizas=e.target.checked;redibujarBalizasObras()}
    body.querySelector('#bp-orden').onclick=()=>{ordenObra=ordenObra==='area'?'cerca':'area';dibujarUI()}
+   body.querySelector('#bp-btn-sync').onclick=()=>sincronizarBasesOficiales()
    const inGj=body.querySelector('#bp-file-gj')
    body.querySelector('#bp-btn-gj').onclick=()=>inGj.click()
    inGj.onchange=e=>importarGeoJSONOficial(e.target.files?.[0])
